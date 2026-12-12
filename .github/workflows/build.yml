@@ -1,0 +1,51 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project (works with the zip or unpacked files)
+        run: |
+          if [ -f AzidaOneVPN.zip ]; then unzip -oq AzidaOneVPN.zip; fi
+          if [ -f settings.gradle.kts ]; then echo "PROJ=." >> $GITHUB_ENV; else echo "PROJ=AzidaOneVPN" >> $GITHUB_ENV; fi
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: "8.7" }
+
+      - name: Get Xray core (libv2ray.aar)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p $PROJ/app/libs
+          if ls $PROJ/app/libs/*.aar >/dev/null 2>&1; then echo "aar already present"; exit 0; fi
+          gh release download -R 2dust/AndroidLibXrayLite -p '*.aar' -D $PROJ/app/libs
+          ls -la $PROJ/app/libs
+
+      - name: Build tun2socks (hev-socks5-tunnel)
+        continue-on-error: true
+        run: |
+          if ls $PROJ/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so >/dev/null 2>&1; then echo "so already present"; exit 0; fi
+          git clone --recursive https://github.com/heiher/hev-socks5-tunnel hev
+          cd hev
+          $ANDROID_NDK_LATEST_HOME/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
+            APP_ABI="armeabi-v7a arm64-v8a x86_64" APP_PLATFORM=android-24 NDK_LIBS_OUT=./libs
+          cd ..
+          mkdir -p $PROJ/app/src/main/jniLibs
+          cp -r hev/libs/* $PROJ/app/src/main/jniLibs/
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzidaOneVPN-debug-apk
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
